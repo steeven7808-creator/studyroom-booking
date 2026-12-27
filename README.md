@@ -94,11 +94,11 @@ Spring Boot starts PostgreSQL through Docker Compose, Flyway applies the migrati
 
 ## Deployment
 
-The app ships as a multi-stage Docker image (JDK build stage, JRE-only runtime). The `demo` profile reads all database settings from environment variables, trusts the platform proxy's forwarded headers so generated URLs use the original scheme, and lets idle connections close so a serverless database can scale to zero. The same image runs in two places.
+The app ships as a multi-stage Docker image (JDK build stage, JRE-only runtime). The `demo` profile reads all database settings from environment variables, trusts the platform proxy's forwarded headers so generated URLs use the original scheme, and lets idle connections close so a serverless database can scale to zero. The same image has run in two places.
 
 **Render + Neon** hosts the always-on demo linked above. Render redeploys automatically from `main`.
 
-**AWS (ECS Fargate + RDS).** Every push to `main` that passes the tests is built on an ARM64 GitHub runner, pushed to Amazon ECR and rolled out to an ECS Fargate service behind an Application Load Balancer, with PostgreSQL on Amazon RDS. GitHub authenticates to AWS through OIDC, so the repository holds no long-lived AWS keys, and the database password is injected from Secrets Manager at task start. A one-off Fargate task exports the database to a private S3 bucket.
+**AWS (ECS Fargate + RDS), December 2026.** Every push to `main` that passed the tests was built on an ARM64 GitHub runner, pushed to Amazon ECR and rolled out to an ECS Fargate service behind an Application Load Balancer, with PostgreSQL on Amazon RDS. GitHub authenticated to AWS through OIDC, so the repository holds no long-lived AWS keys, and the database password was injected from Secrets Manager at task start. A one-off Fargate task exported the database to a private S3 bucket. After measuring it, I tore the stack down to stop charges. The deploy job stays in the workflow behind a repository variable, so it can be switched back on after rebuilding.
 
 ```mermaid
 flowchart LR
@@ -121,7 +121,7 @@ flowchart LR
     EXP -->|"PutObject exports/*"| S3[("S3 bucket")]
 ```
 
-In a clean run, a push went from tests to a stable new version in 5 min 12 s: 30 s of tests, 39 s to build and push the image, and 3 min 34 s for the ECS rolling update. The app starts in about 43 s on Fargate. Setup steps, configuration, IAM design, more numbers, the problems I hit and how to tear it all down are in [docs/aws-deployment.md](docs/aws-deployment.md).
+In a clean run, a push went from tests to a stable new version in 5 min 12 s: 30 s of tests, 39 s to build and push the image, and 3 min 34 s for the ECS rolling update. The app starts in about 43 s on Fargate. Setup steps, configuration, IAM design, more numbers, the problems I hit and the teardown are in [docs/aws-deployment.md](docs/aws-deployment.md).
 
 ## API
 
@@ -154,4 +154,4 @@ Requesting an overlapping slot returns:
 - **No authentication.** Any caller can act on behalf of any user. Planned: Spring Security with JWT, plus ownership checks on cancellation.
 - **Single time zone by design.** Times are stored as `TIMESTAMP` in campus time. Supporting multiple campuses would mean moving to `TIMESTAMPTZ` and `Instant`.
 - **Rooms and users** are currently seeded rather than managed through the API.
-- **The AWS deployment** is HTTP-only, runs a single task, and was built by hand with the AWS CLI rather than Terraform or CDK. See [docs/aws-deployment.md](docs/aws-deployment.md#limitations-and-next-steps) for the full list.
+- **The AWS deployment** was HTTP-only, ran a single task, and was built by hand with the AWS CLI rather than Terraform or CDK. It is currently torn down. See [docs/aws-deployment.md](docs/aws-deployment.md#limitations-and-next-steps) for the full list.

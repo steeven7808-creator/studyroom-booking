@@ -1,8 +1,8 @@
 # Deploying to AWS (ECS Fargate + RDS)
 
-This document describes how the Study Room Booking API runs on AWS, how a push to `main` reaches production, and the problems I hit while building it. Everything was set up by hand with the AWS CLI in `us-west-2` and checked with the commands shown here. The numbers are real measurements; anything I did not measure is marked as such.
+This document describes how the Study Room Booking API was deployed on AWS, how a push to `main` reached production, and the problems I hit while building it and tearing it down. Everything was set up by hand with the AWS CLI in `us-west-2` and checked with the commands shown here. The numbers are real measurements; anything I did not measure is marked as such.
 
-> **Status.** The AWS stack is a learning deployment and may be paused or torn down to save cost. While it is running, the API is at `http://studyroom-alb-734929293.us-west-2.elb.amazonaws.com/swagger-ui.html`. The always-on demo is the Render deployment linked in the [README](../README.md).
+> **Status: torn down.** The AWS stack was built and measured in December 2026, then deleted on 2026-12-26 to stop charges. The deploy job is switched off (see [Turning the deploy back on](#turning-the-deploy-back-on)). The always-on demo is the Render deployment linked in the [README](../README.md).
 
 ## Architecture
 
@@ -66,7 +66,7 @@ The application's own task definition has no task role. The app never calls AWS 
 
 The workflow is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Step timings are from runs #11 and #12.
 
-1. **`build` job** runs `./mvnw verify` (44 tests, including Testcontainers). The `deploy` job runs only if this passes, and only for pushes to `main`, not pull requests.
+1. **`build` job** runs `./mvnw verify` (44 tests, including Testcontainers). The `deploy` job runs only if this passes, only for pushes to `main` (never for pull requests), and only while the repository variable `AWS_DEPLOY_ENABLED` is `true`.
 2. **Configure AWS credentials via OIDC.** The job has `id-token: write`, so GitHub issues it a short-lived signed token. AWS STS checks the token against the deploy role's trust policy and returns temporary credentials. GitHub stores no AWS keys; its only secret is the role ARN.
 3. **Build and push the image** on an `ubuntu-24.04-arm` runner. It builds natively for ARM64, the same architecture as the Fargate tasks, so no emulation is needed. *49 s and 39 s.*
 4. **Render the task definition.** The job downloads the current task definition and swaps in the new image tag.
@@ -185,7 +185,7 @@ aws cloudtrail lookup-events \
 | App startup on Fargate (0.5 vCPU, 1 GB) | 43.0 s | Spring Boot log: `Started ... in 42.987 seconds` |
 | Flyway: 3 migrations on a fresh RDS database | 0.265 s | Flyway log |
 | `GET /v3/api-docs` through the ALB | 0.14–0.31 s over 6 requests (median ~0.19 s) | `curl -w %{time_total}` from Vancouver, one client |
-| Push to live: one workflow run, tests and deploy | 5 min 12 s | GitHub Actions run #12 (no re-runs); the delay between `git push` and the run starting is not included |
+| Push to live: one workflow run, tests and deploy | 5 min 12 s (run #12), 6 min 10 s (run #13) | GitHub Actions, no re-runs; the delay between `git push` and the run starting is not included |
 | ↳ `build` job (44 tests) | 30 s | run #12 |
 | ↳ `deploy` job | 4 min 23 s (run #12), 5 min 42 s (run #11) | job timing |
 | ↳ build and push image (ARM64 runner) | 39 s (run #12), 49 s (run #11) | step timing |
@@ -193,6 +193,8 @@ aws cloudtrail lookup-events \
 | Requests failing during a deploy | not measured | would need continuous traffic during a rollout |
 | Database export task, start to stopped | 2 min 19 s | `time aws ecs wait tasks-stopped` |
 | Export file size | 1.9 KiB gzipped | `aws s3 ls` |
+| Teardown: ECS service deleted until inactive | 2 min 49 s | `time aws ecs wait services-inactive` |
+| Teardown: RDS instance deleted (no final snapshot) | 1 min 32 s | `time aws rds wait db-instance-deleted` |
 | Throughput under load | not measured | |
 | Restore from export | not tested | |
 
@@ -209,6 +211,8 @@ Data survives deployments. Booking `1`, created before the first automated deplo
 7. **`role-to-assume` was not a full ARN**, which produced `Source Account ID is needed if the Role Name is provided and not the Role Arn`. I re-copied the ARN with `printf %s "$DEPLOY_ROLE_ARN" | pbcopy`, which also avoids a trailing newline.
 8. **`Not authorized to perform sts:AssumeRoleWithWebIdentity`** even though the trust policy looked right. CloudTrail's `AssumeRoleWithWebIdentity` event showed the token's actual `sub`. GitHub had used its newer format with immutable IDs (`repo:owner@<id>/repo@<id>:ref:...`) instead of `repo:owner/repo:ref:...`. I updated the trust policy to match.
 9. **The export task logged `debconf: unable to initialize frontend`.** These are harmless warnings, because the container has no terminal. Setting `DEBIAN_FRONTEND=noninteractive` silences them.
+10. **Deleting the target group right after the load balancer failed** with `ResourceInUse`. AWS removes the listener's link to the target group a little after the load balancer is reported deleted. Retrying a minute later worked.
+11. **`--family-prefix` is not a prefix.** `aws ecs list-task-definitions --family-prefix studyroom` returned nothing, because the parameter needs the full family name. My check used the same filter, so it also looked clean. I now verify deletions with an unfiltered count, such as `--query 'length(taskDefinitionArns)'`, which should print `0`.
 
 ## Limitations and next steps
 
@@ -242,4 +246,20 @@ aws rds wait db-instance-available --db-instance-identifier studyroom-db
 aws ecs update-service --cluster studyroom-cluster --service studyroom-service --desired-count 1
 ```
 
-Teardown order: the ECS service, then the load balancer and target group, the RDS instance (which deletes its managed secret), the ECR repository, the S3 bucket (empty it first), the task definitions, cluster and log group, the IAM roles and OIDC provider, and finally the security groups, once no network interfaces use them. The budget can stay.
+Teardown, as done on 2026-12-26, in this order:
+
+1. ECS service: set the desired count to 0, delete the service and wait until it is inactive.
+2. Load balancer, then target group. The target group cannot be deleted while a listener still uses it, so delete the load balancer first and retry if AWS still reports the target group in use.
+3. RDS instance with `--skip-final-snapshot --delete-automated-backups`, so no snapshot keeps billing for storage. Its managed secret was deleted with it immediately.
+4. ECR repository with `--force` (deletes the images), then the S3 bucket after emptying it.
+5. Task definitions: deregister every revision, then delete them. Then the cluster and the log group.
+6. IAM roles (detach managed policies and delete inline policies first), then the OIDC identity provider.
+7. Security groups in reverse order of their references (`rds-sg`, `ecs-sg`, `alb-sg`), once no network interfaces use them.
+
+A final check counted 0 load balancers, target groups, DB instances, snapshots, repositories, secrets and task definitions. The IAM user and the budget stay.
+
+## Turning the deploy back on
+
+1. Rebuild the infrastructure by following [One-time setup](#one-time-setup-in-the-order-i-did-it).
+2. In the repository settings, under **Secrets and variables → Actions → Variables**, add `AWS_DEPLOY_ENABLED` with the value `true`.
+3. The `AWS_DEPLOY_ROLE_ARN` secret still works if the deploy role is recreated with the same name in the same account. The trust policy must use GitHub's current `sub` format (see pitfall 8).
