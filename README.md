@@ -121,7 +121,7 @@ flowchart LR
     EXP -->|"PutObject exports/*"| S3[("S3 bucket")]
 ```
 
-Measured on the first automated deploy: building and pushing the image took 49 s, and the ECS rolling update took 4 min 40 s from registering the new revision to a stable service. The app starts in about 43 s on Fargate. Setup steps, configuration, IAM design, more numbers, the problems I hit and how to tear it all down are in [docs/aws-deployment.md](docs/aws-deployment.md).
+In a clean run, a push went from tests to a stable new version in 5 min 12 s: 30 s of tests, 39 s to build and push the image, and 3 min 34 s for the ECS rolling update. The app starts in about 43 s on Fargate. Setup steps, configuration, IAM design, more numbers, the problems I hit and how to tear it all down are in [docs/aws-deployment.md](docs/aws-deployment.md).
 
 ## API
 

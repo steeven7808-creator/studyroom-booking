@@ -64,15 +64,15 @@ The application's own task definition has no task role. The app never calls AWS 
 
 ## How a push reaches production
 
-The workflow is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Step timings are from run #11.
+The workflow is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Step timings are from runs #11 and #12.
 
 1. **`build` job** runs `./mvnw verify` (44 tests, including Testcontainers). The `deploy` job runs only if this passes, and only for pushes to `main`, not pull requests.
 2. **Configure AWS credentials via OIDC.** The job has `id-token: write`, so GitHub issues it a short-lived signed token. AWS STS checks the token against the deploy role's trust policy and returns temporary credentials. GitHub stores no AWS keys; its only secret is the role ARN.
-3. **Build and push the image** on an `ubuntu-24.04-arm` runner. It builds natively for ARM64, the same architecture as the Fargate tasks, so no emulation is needed. *49 s.*
+3. **Build and push the image** on an `ubuntu-24.04-arm` runner. It builds natively for ARM64, the same architecture as the Fargate tasks, so no emulation is needed. *49 s and 39 s.*
 4. **Render the task definition.** The job downloads the current task definition and swaps in the new image tag.
-5. **Deploy and wait until stable.** The job registers a new revision, updates the service and waits for ECS to report a steady state. ECS starts the new task, waits for it to pass the load balancer health check, then drains the old one. If new tasks keep failing, the circuit breaker rolls back to the previous revision. *4 min 40 s.*
+5. **Deploy and wait until stable.** The job registers a new revision, updates the service and waits for ECS to report a steady state. ECS starts the new task, waits for it to pass the load balancer health check, then drains the old one. If new tasks keep failing, the circuit breaker rolls back to the previous revision. *4 min 40 s and 3 min 34 s.*
 
-The whole `deploy` job took **5 min 42 s**. `concurrency: deploy-aws` with `cancel-in-progress: false` makes two quick pushes deploy one after another instead of racing.
+In run #12, which had no re-runs, the whole workflow took **5 min 12 s** from start to a stable new version: 30 s for the `build` job and 4 min 23 s for `deploy`. While it ran, `describe-services` showed one task from each revision running at the same time before the old revision moved to `DRAINING`. `concurrency: deploy-aws` with `cancel-in-progress: false` makes two quick pushes deploy one after another instead of racing.
 
 ## Configuration
 
@@ -185,10 +185,12 @@ aws cloudtrail lookup-events \
 | App startup on Fargate (0.5 vCPU, 1 GB) | 43.0 s | Spring Boot log: `Started ... in 42.987 seconds` |
 | Flyway: 3 migrations on a fresh RDS database | 0.265 s | Flyway log |
 | `GET /v3/api-docs` through the ALB | 0.14–0.31 s over 6 requests (median ~0.19 s) | `curl -w %{time_total}` from Vancouver, one client |
-| `deploy` job | 5 min 42 s | GitHub Actions, run #11 |
-| ↳ build and push image (ARM64 runner) | 49 s | step timing |
-| ↳ ECS rolling deploy until stable | 4 min 40 s | step timing |
-| Push to live (tests + deploy, one clean run) | _TBD_ | |
+| Push to live: one workflow run, tests and deploy | 5 min 12 s | GitHub Actions run #12 (no re-runs); the delay between `git push` and the run starting is not included |
+| ↳ `build` job (44 tests) | 30 s | run #12 |
+| ↳ `deploy` job | 4 min 23 s (run #12), 5 min 42 s (run #11) | job timing |
+| ↳ build and push image (ARM64 runner) | 39 s (run #12), 49 s (run #11) | step timing |
+| ↳ ECS rolling deploy until stable | 3 min 34 s (run #12), 4 min 40 s (run #11) | step timing |
+| Requests failing during a deploy | not measured | would need continuous traffic during a rollout |
 | Database export task, start to stopped | 2 min 19 s | `time aws ecs wait tasks-stopped` |
 | Export file size | 1.9 KiB gzipped | `aws s3 ls` |
 | Throughput under load | not measured | |
